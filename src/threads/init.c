@@ -128,12 +128,44 @@ pintos_init (void)
 #endif
 
   printf ("Boot complete.\n");
-  
   if (*argv != NULL) {
     /* Run actions specified on kernel command line. */
     run_actions (argv);
   } else {
     // TODO: no command line passed to kernel. Run interactively 
+    while(1){
+      char user_input[50];
+      memset(user_input, 0, sizeof(user_input));
+      int user_index = 0;
+      printf("PKUOS>");
+      while(1){
+        user_input[user_index] = putchar(input_getc()); // display userinput and add it to local array
+        if(user_input[user_index] == '\r'){       // key "enter" corresponds to '\r'
+          putchar('\n');                          // so writes '\n' to console manually
+          user_input[user_index] = '\0';
+          break;
+        }
+        user_index++;
+      }
+      // command judge
+      if(user_input[0] != '\0' && user_input[0] != ' '){
+        if(strcmp(user_input, "whoami") == 0){
+          printf("yichen shen--USTC version\n");
+        }else if(strcmp(user_input, "exit") == 0){  // quit the kernel
+          break;
+        }else{
+          printf("invalid command\n");
+        }
+      }else{
+        
+      }
+      
+
+      
+    }
+    printf("pintos shutdown!\n");
+    
+
   }
 
   /* Finish up. */
