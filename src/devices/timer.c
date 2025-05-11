@@ -19,7 +19,7 @@
 
 /** Number of timer ticks since OS booted. */
 static int64_t ticks;
-
+extern struct list sleep_list;
 /** Number of loops per timer tick.
    Initialized by timer_calibrate(). */
 static unsigned loops_per_tick;
@@ -30,6 +30,19 @@ static void busy_wait (int64_t loops);
 static void real_time_sleep (int64_t num, int32_t denom);
 static void real_time_delay (int64_t num, int32_t denom);
 
+static bool time_less(const struct list_elem *a, const struct list_elem *b, void *aux UNUSED) {
+
+  struct thread *tha = list_entry(a, struct thread, sleepelem);
+  struct thread *thb = list_entry(b, struct thread, sleepelem);
+  
+  return tha->wake_time < thb->wake_time;  
+}
+
+static bool thread_priority_less(const struct list_elem *a, const struct list_elem *b, void *aux UNUSED) {
+  struct thread *ta = list_entry(a, struct thread, sleepelem);
+  struct thread *tb = list_entry(b, struct thread, sleepelem);
+  return ta->priority > tb->priority;  
+}
 /** Sets up the timer to interrupt TIMER_FREQ times per second,
    and registers the corresponding interrupt. */
 void
@@ -89,11 +102,18 @@ timer_elapsed (int64_t then)
 void
 timer_sleep (int64_t ticks) 
 {
+  if(ticks <= 0){
+    return;
+  }
   int64_t start = timer_ticks ();
-
+  struct thread *cur_th = thread_current();
+  cur_th->wake_time = start + ticks;
   ASSERT (intr_get_level () == INTR_ON);
-  while (timer_elapsed (start) < ticks) 
-    thread_yield ();
+
+  enum intr_level old_level = intr_disable();
+  list_insert_ordered(&sleep_list, &cur_th->sleepelem, thread_priority_less,NULL);
+  thread_block();
+  intr_set_level(old_level);
 }
 
 /** Sleeps for approximately MS milliseconds.  Interrupts must be
@@ -172,6 +192,20 @@ timer_interrupt (struct intr_frame *args UNUSED)
 {
   ticks++;
   thread_tick ();
+  if(!list_empty(&sleep_list)){
+    struct list_elem *node = list_front(&sleep_list);
+    while(node != list_end(&sleep_list)){
+      struct list_elem *sleep_elem = node;
+      node = node->next;
+      struct thread *t = list_entry(sleep_elem, struct thread, sleepelem);
+      if(t->wake_time <= ticks){
+        printf("wake priority:%d\n", t->priority);
+        list_remove(sleep_elem);
+        thread_unblock(t);
+      }
+    }
+  }
+  
 }
 
 /** Returns true if LOOPS iterations waits for more than one timer
