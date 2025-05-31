@@ -75,8 +75,16 @@ void thread_schedule_tail (struct thread *prev);
 static tid_t allocate_tid (void);
 
 
-
-
+bool thread_priority_less(const struct list_elem *a, const struct list_elem *b, void *aux UNUSED) {
+  struct thread *ta = list_entry(a, struct thread, elem);
+  struct thread *tb = list_entry(b, struct thread, elem);
+  return ta->priority > tb->priority;  
+}
+bool thread_priority_greater(const struct list_elem *a, const struct list_elem *b, void *aux UNUSED) {
+  struct thread *ta = list_entry(a, struct thread, elem);
+  struct thread *tb = list_entry(b, struct thread, elem);
+  return ta->priority < tb->priority;  
+}
 /** Initializes the threading system by transforming the code
    that's currently running into a thread.  This can't work in
    general and it is possible in this case only because loader.S
@@ -243,9 +251,13 @@ thread_unblock (struct thread *t)
 
   old_level = intr_disable ();
   ASSERT (t->status == THREAD_BLOCKED);
-  list_push_back(&ready_list, &t->elem);
+  list_insert_ordered(&ready_list, &t->elem, thread_priority_less, NULL);
   t->status = THREAD_READY;
   intr_set_level (old_level);
+  /* ensure that yield wont happened in situations that need atomic operation or under intr_context*/
+  if(t->priority > thread_current()->priority && intr_get_level() == INTR_ON){
+    thread_yield();
+  }
 }
 
 /** Returns the name of the running thread. */
@@ -309,12 +321,12 @@ thread_yield (void)
 {
   struct thread *cur = thread_current ();
   enum intr_level old_level;
-  
+
   ASSERT (!intr_context ());
 
   old_level = intr_disable ();
   if (cur != idle_thread) 
-    list_push_back (&ready_list, &cur->elem);
+    list_insert_ordered(&ready_list, &cur->elem, thread_priority_less, NULL);
   cur->status = THREAD_READY;
   schedule ();
   intr_set_level (old_level);
@@ -337,11 +349,26 @@ thread_foreach (thread_action_func *func, void *aux)
     }
 }
 
-/** Sets the current thread's priority to NEW_PRIORITY. */
+/** Sets the current thread's priority to NEW_PRIORITY.
+ *  thread wants to lowering its priority under donation
+    which should not take effect until the donation is released. */
 void
 thread_set_priority (int new_priority) 
 {
-  thread_current ()->priority = new_priority;
+  struct thread *cur = thread_current();
+  if(cur->base_priority != cur->priority && new_priority <= cur->priority){
+    cur->base_priority = new_priority;
+    return;
+  }
+  cur->priority = new_priority;
+  cur->base_priority = new_priority;
+  if(!list_empty(&ready_list)){
+    struct list_elem *top_elem = list_front(&ready_list);
+    struct thread *th = list_entry(top_elem, struct thread, elem);
+    int priority_max = th->priority;
+    if(new_priority < priority_max)
+      thread_yield();
+  }
 }
 
 /** Returns the current thread's priority. */
@@ -396,7 +423,7 @@ idle (void *idle_started_ UNUSED)
 {
   struct semaphore *idle_started = idle_started_;
   idle_thread = thread_current ();
-  sema_up (idle_started);
+  sema_up (idle_started); // yield
 
   for (;;) 
     {
@@ -469,7 +496,11 @@ init_thread (struct thread *t, const char *name, int priority)
   t->stack = (uint8_t *) t + PGSIZE;
   t->priority = priority;
   t->magic = THREAD_MAGIC;
-
+  /* thread priority */
+  t->base_priority = priority;
+  list_init(&t->locks_held);
+  t->blocked_lock = NULL;
+  t->blocked_sema = NULL;
   old_level = intr_disable ();
   list_push_back (&all_list, &t->allelem);
   intr_set_level (old_level);
@@ -588,3 +619,66 @@ allocate_tid (void)
 /** Offset of `stack' member within `struct thread'.
    Used by switch.S, which can't figure it out on its own. */
 uint32_t thread_stack_ofs = offsetof (struct thread, stack);
+
+/* priority donation, then re-insert donee's elem
+    Only eight levels of recursion are allowed. */
+static void thread_priority_donation_helper(struct thread* donor, struct thread* donee, int levels){
+  if(levels > 8){
+    return;
+  }
+  if(donor->priority > donee->priority){
+    donee->priority = donor->priority;
+    /* recursively donate first, then re-arrangement ready/blocked list */  
+    if(donee->status == THREAD_BLOCKED ){  
+      if(donee->blocked_lock){
+        thread_priority_donation_helper(donee, donee->blocked_lock->holder,levels+1);
+        list_remove(&donee->elem);
+        list_insert_ordered(&donee->blocked_lock->semaphore.waiters, &donee->elem, thread_priority_less, NULL);
+      }else if(donee->blocked_sema){
+        list_remove(&donee->elem);
+        list_insert_ordered(&donee->blocked_sema->waiters, &donee->elem, thread_priority_less, NULL);
+      }
+      
+    }
+    else if(donee->status == THREAD_READY){
+      list_remove(&donee->elem);
+      list_insert_ordered(&ready_list, &donee->elem, thread_priority_less, NULL);
+      /*current thread cannot yield immediately, 
+       cause it has not inserted into wait list,
+       also, it has the same priority with donee */ 
+    }
+    
+    
+  }
+}
+void thread_priority_donation(struct thread* donor, struct thread* donee){
+  thread_priority_donation_helper(donor, donee, 0);
+}
+
+void thread_priority_reversion(){
+  /* recalculate priority*/
+  struct thread *cur = thread_current();
+  int max_priority = cur->base_priority;
+  struct list_elem *e;
+
+  for (e = list_begin(&cur->locks_held); e != list_end(&cur->locks_held); e = list_next(e)) {
+    struct lock *lock = list_entry(e, struct lock, elem);
+    if (!list_empty(&lock->semaphore.waiters)) {
+      struct thread *waiter = list_entry(list_front(&lock->semaphore.waiters), struct thread, elem);
+      if (waiter->priority > max_priority) {
+        max_priority = waiter->priority;
+      }
+    }
+  }
+  cur->priority = max_priority; 
+
+  /*A thread may raise or lower its own priority at any time, 
+  but lowering its priority such that it no longer has the highest priority
+   must cause it to immediately yield the CPU.*/
+  if(!list_empty(&ready_list)){
+    struct thread *t = list_entry(list_front(&ready_list), struct thread, elem);
+    if(cur->priority < t->priority){
+      thread_yield();
+    }
+  }
+}

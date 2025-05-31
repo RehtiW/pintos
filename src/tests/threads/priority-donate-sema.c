@@ -75,7 +75,7 @@ h_thread_func (void *ls_)
 
   lock_acquire (&ls->lock);
   msg ("Thread H acquired lock.");
-
+  
   sema_up (&ls->sema);
   lock_release (&ls->lock);
   msg ("Thread H finished.");

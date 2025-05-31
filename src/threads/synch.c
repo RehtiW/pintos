@@ -68,10 +68,13 @@ sema_down (struct semaphore *sema)
   old_level = intr_disable ();
   while (sema->value == 0) 
     {
-      list_push_back (&sema->waiters, &thread_current ()->elem);
+      list_insert_ordered(&sema->waiters, &thread_current()->elem, thread_priority_less, NULL);
+      thread_current()->blocked_sema = sema;
+      //list_push_back (&sema->waiters, &thread_current ()->elem);
       thread_block ();
     }
   sema->value--;
+  thread_current()->blocked_sema = NULL;
   intr_set_level (old_level);
 }
 
@@ -109,14 +112,19 @@ void
 sema_up (struct semaphore *sema) 
 {
   enum intr_level old_level;
-
+  struct thread *wakeup_thread = NULL;
   ASSERT (sema != NULL);
-
   old_level = intr_disable ();
-  if (!list_empty (&sema->waiters)) 
-    thread_unblock (list_entry (list_pop_front (&sema->waiters),
-                                struct thread, elem));
+  if (!list_empty (&sema->waiters)) {
+    wakeup_thread = list_entry (list_pop_front (&sema->waiters),
+                                struct thread, elem);                       
+    thread_unblock (wakeup_thread); 
+  }
   sema->value++;
+  /* avoid mem access error */
+  if(wakeup_thread != NULL && wakeup_thread->priority > thread_current()->priority){
+    thread_yield();
+  }
   intr_set_level (old_level);
 }
 
@@ -196,8 +204,19 @@ lock_acquire (struct lock *lock)
   ASSERT (!intr_context ());
   ASSERT (!lock_held_by_current_thread (lock));
 
+  /* disable interrupt to protect waiter list */
+  enum intr_level old_level = intr_disable();
+  if(lock->holder != NULL){
+    thread_priority_donation(thread_current(), lock->holder);  // donation
+  }
+  intr_set_level(old_level);  // re-enable
+  
+  thread_current()->blocked_lock = lock;
   sema_down (&lock->semaphore);
+  thread_current()->blocked_lock = NULL;
   lock->holder = thread_current ();
+  /* locks_held added */
+  list_push_back(&thread_current()->locks_held, &lock->elem);
 }
 
 /** Tries to acquires LOCK and returns true if successful or false
@@ -215,8 +234,11 @@ lock_try_acquire (struct lock *lock)
   ASSERT (!lock_held_by_current_thread (lock));
 
   success = sema_try_down (&lock->semaphore);
-  if (success)
+  if (success){
+    //thread_current()->blocked_by = NULL;
     lock->holder = thread_current ();
+    list_push_back(&thread_current()->locks_held, &lock->elem);
+  }
   return success;
 }
 
@@ -230,9 +252,16 @@ lock_release (struct lock *lock)
 {
   ASSERT (lock != NULL);
   ASSERT (lock_held_by_current_thread (lock));
+  lock->holder = NULL; 
 
-  lock->holder = NULL;
+  list_remove(&lock->elem);  
+
   sema_up (&lock->semaphore);
+  /* automically revert priority */
+  enum intr_level old_level = intr_disable();
+  thread_priority_reversion();
+  intr_set_level(old_level);
+
 }
 
 /** Returns true if the current thread holds LOCK, false
@@ -295,7 +324,8 @@ cond_wait (struct condition *cond, struct lock *lock)
   ASSERT (lock_held_by_current_thread (lock));
   
   sema_init (&waiter.semaphore, 0);
-  list_push_back (&cond->waiters, &waiter.elem);
+  list_insert_ordered(&cond->waiters, &waiter.elem, thread_priority_less, NULL);
+  //list_push_back (&cond->waiters, &waiter.elem);
   lock_release (lock);
   sema_down (&waiter.semaphore);
   lock_acquire (lock);

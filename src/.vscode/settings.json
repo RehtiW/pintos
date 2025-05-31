@@ -59,6 +59,22 @@
   "files.associations": {
     "stdio.h": "c",
     "interrupt.h": "c",
-    "debug.h": "c"
+    "debug.h": "c",
+    "inttypes.h": "c",
+    "array": "c",
+    "atomic": "c",
+    "type_traits": "c",
+    "fstream": "c",
+    "istream": "c",
+    "new": "c",
+    "optional": "c",
+    "ostream": "c",
+    "sstream": "c",
+    "system_error": "c",
+    "tuple": "c",
+    "utility": "c",
+    "list.h": "c",
+    "*.inc": "c",
+    "memory": "c"
   }
 }

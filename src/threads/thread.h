@@ -89,9 +89,13 @@ struct thread
     uint8_t *stack;                     /**< Saved stack pointer. */
     int priority;                       /**< Priority. */
     struct list_elem allelem;           /**< List element for all threads list. */
-
+   /* timer_sleep */
    int64_t wake_time;
-   struct list_elem sleepelem;
+   /* priority_donation */
+   struct lock *blocked_lock;
+   struct semaphore *blocked_sema;
+   struct list locks_held;
+   int base_priority;
     /* Shared between thread.c and synch.c. */
     struct list_elem elem;              /**< List element. */
 
@@ -140,5 +144,13 @@ void thread_set_nice (int);
 int thread_get_recent_cpu (void);
 int thread_get_load_avg (void);
 
+/* thread priority comparator */
+bool thread_priority_less(const struct list_elem *, const struct list_elem *, void *);
+bool thread_priority_greater(const struct list_elem *, const struct list_elem *, void *);
 
+/* priority donation */
+void thread_priority_donation(struct thread* , struct thread* );
+
+/* priority reversion */
+void thread_priority_reversion(void);
 #endif /**< threads/thread.h */
