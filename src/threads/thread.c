@@ -19,11 +19,12 @@
    Used to detect stack overflow.  See the big comment at the top
    of thread.h for details. */
 #define THREAD_MAGIC 0xcd6abf4b
-
+/* 17.14 format, f*/
+static int f = 1 << 14;
 /** List of processes in THREAD_READY state, that is, processes
    that are ready to run but not actually running. */
 static struct list ready_list;
-
+static struct list mlfqs[64];
 /** List of all processes.  Processes are added to this list
    when they are first scheduled and removed when they exit. */
 static struct list all_list;
@@ -73,7 +74,17 @@ static void *alloc_frame (struct thread *, size_t size);
 static void schedule (void);
 void thread_schedule_tail (struct thread *prev);
 static tid_t allocate_tid (void);
-
+static int integer_to_fixed(int n);
+static int fixed_to_integer_zero(int x);
+static int fixed_to_integer_nerest(int x);
+static int fixed_point_add(int x, int y);
+static int fixed_point_sub(int x, int y);
+static int fixed_point_add_integer(int x, int n);
+static int sub_integer_from_fixed_point(int x, int n);
+static int mul_fixed(int x, int y);
+static int mul_by_integer(int x,int n);
+static int divide_by_fixed(int x, int y);
+static int divide_by_integer(int x, int n);
 
 bool thread_priority_less(const struct list_elem *a, const struct list_elem *b, void *aux UNUSED) {
   struct thread *ta = list_entry(a, struct thread, elem);
@@ -137,7 +148,7 @@ void
 thread_tick (void) 
 {
   struct thread *t = thread_current ();
-
+  
   /* Update statistics. */
   if (t == idle_thread)
     idle_ticks++;
@@ -148,9 +159,14 @@ thread_tick (void)
   else
     kernel_ticks++;
 
+  if(t != idle_thread){
+    t->recent_cpu++;
+  }
   /* Enforce preemption. */
-  if (++thread_ticks >= TIME_SLICE)
+  if (++thread_ticks >= TIME_SLICE){
+    t->priority = priority_recalculate();
     intr_yield_on_return ();
+  }
 }
 
 /** Prints thread statistics. */
@@ -370,7 +386,6 @@ thread_set_priority (int new_priority)
       thread_yield();
   }
 }
-
 /** Returns the current thread's priority. */
 int
 thread_get_priority (void) 
@@ -378,19 +393,44 @@ thread_get_priority (void)
   return thread_current ()->priority;
 }
 
+int 
+priority_recalculate(){
+  struct thread * t = thread_current();
+  int nice = t->nice;
+  int recent_cpu = t->recent_cpu;
+  int PRI_MAX_fixed = PRI_MAX * f;
+  int _1_4_recent_cpu_fixed = (recent_cpu * f) / 4;
+  int _2_nice_fixed = (nice * f) * 2;
+  int new_priority = fixed_to_integer_nerest(PRI_MAX_fixed - _1_4_recent_cpu_fixed - _2_nice_fixed);
+  if(new_priority < 0){
+    return 0;
+  }else if(new_priority > 63){
+    return 63;
+  }else{
+    return new_priority;
+  }
+}
+
 /** Sets the current thread's nice value to NICE. */
 void
 thread_set_nice (int nice UNUSED) 
 {
-  
+  struct thread *cur = thread_current();
+  cur->nice = nice;
+  cur->priority = priority_recalculate(nice, cur->recent_cpu);
+  /* If the running thread no longer has the highest priority, yields.*/
+  struct list_elem *top_elem = list_front(&mlfqs[63]);
+  struct thread *th = list_entry(top_elem, struct thread, elem);
+  if(cur->priority < th->priority){
+    thread_yield();
+  }
 }
 
 /** Returns the current thread's nice value. */
 int
 thread_get_nice (void) 
 {
-  /* Not yet implemented. */
-  return 0;
+  return thread_current()->nice;
 }
 
 /** Returns 100 times the system load average. */
@@ -504,8 +544,10 @@ init_thread (struct thread *t, const char *name, int priority)
   /* 4.4BSD */
   if(t == initial_thread){
     t->nice = 0;
+    t->recent_cpu = 0;
   }else{
     t->nice = thread_current()->nice;
+    t->recent_cpu = thread_current()->nice;
   }
   old_level = intr_disable ();
   list_push_back (&all_list, &t->allelem);
@@ -691,7 +733,7 @@ void thread_priority_reversion(){
 
 /* 4.4BSD Fixed-Point Arithmetic
    17.14 format */
-int f = 1 << 14;
+
 
 static int integer_to_fixed(int n){
   return n * f;

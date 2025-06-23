@@ -77,7 +77,8 @@ int
 pintos_init (void)
 {
   char **argv;
-
+  /* At system boot, load_avg is initialized to 0. */
+  int load_avg = 0;
   /* Clear BSS. */  
   bss_init ();
 

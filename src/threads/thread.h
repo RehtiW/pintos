@@ -101,8 +101,7 @@ struct thread
 
     /* 4.4BSD */
    int nice;
-
-
+   int recent_cpu;
 #ifdef USERPROG
     /* Owned by userprog/process.c. */
     uint32_t *pagedir;                  /**< Page directory. */

@@ -187,7 +187,11 @@ static void
 timer_interrupt (struct intr_frame *args UNUSED)
 {
   ticks++;
+  if(ticks % TIMER_FREQ == 0){
+    recent_cpu_update();
+  }
   thread_tick ();
+  // O(n)
   if(!list_empty(&sleep_list)){
     struct list_elem *node = list_front(&sleep_list);
     while(node != list_end(&sleep_list)){
