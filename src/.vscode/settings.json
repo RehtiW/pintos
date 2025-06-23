@@ -75,6 +75,7 @@
     "utility": "c",
     "list.h": "c",
     "*.inc": "c",
-    "memory": "c"
+    "memory": "c",
+    "cmath": "c"
   }
 }

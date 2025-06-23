@@ -382,7 +382,7 @@ thread_get_priority (void)
 void
 thread_set_nice (int nice UNUSED) 
 {
-  /* Not yet implemented. */
+  
 }
 
 /** Returns the current thread's nice value. */
@@ -501,6 +501,12 @@ init_thread (struct thread *t, const char *name, int priority)
   list_init(&t->locks_held);
   t->blocked_lock = NULL;
   t->blocked_sema = NULL;
+  /* 4.4BSD */
+  if(t == initial_thread){
+    t->nice = 0;
+  }else{
+    t->nice = thread_current()->nice;
+  }
   old_level = intr_disable ();
   list_push_back (&all_list, &t->allelem);
   intr_set_level (old_level);
@@ -681,4 +687,55 @@ void thread_priority_reversion(){
       thread_yield();
     }
   }
+}
+
+/* 4.4BSD Fixed-Point Arithmetic
+   17.14 format */
+int f = 1 << 14;
+
+static int integer_to_fixed(int n){
+  return n * f;
+}
+
+static int fixed_to_integer_zero(int x){
+  return x / f;
+}
+
+static int fixed_to_integer_nerest(int x){
+  if(x >= 0)
+    return (x + f/2) / f;
+  else
+    return (x - f/2) / f;
+}
+
+static int fixed_point_add(int x, int y){
+  return x + y;
+}
+
+static int fixed_point_sub(int x, int y){
+  return x - y;
+}
+
+static int fixed_point_add_integer(int x, int n){
+  return x + n * f;
+}
+
+static int sub_integer_from_fixed_point(int x, int n){
+  return x - n * f;
+}
+
+static int mul_fixed(int x, int y){
+  return ((int64_t) x) * y / f;
+}
+
+static int mul_by_integer(int x,int n){
+  return x * n;
+}
+
+static int divide_by_fixed(int x, int y){
+  return ((int64_t) x) * f / y;
+}
+
+static int divide_by_integer(int x, int n){
+  return x / n;
 }
