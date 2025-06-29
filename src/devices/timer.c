@@ -23,7 +23,11 @@ extern struct list sleep_list;
 /** Number of loops per timer tick.
    Initialized by timer_calibrate(). */
 static unsigned loops_per_tick;
-
+static bool wake_time_less(const struct list_elem *a, const struct list_elem *b, void *aux UNUSED) {
+  struct thread *ta = list_entry(a, struct thread, elem);
+  struct thread *tb = list_entry(b, struct thread, elem);
+  return ta->wake_time < tb->wake_time;
+}
 static intr_handler_func timer_interrupt;
 static bool too_many_loops (unsigned loops);
 static void busy_wait (int64_t loops);
@@ -101,13 +105,12 @@ timer_sleep (int64_t ticks)
   if(ticks <= 0){
     return;
   }
-  int64_t start = timer_ticks ();
-  struct thread *cur_th = thread_current();
-  cur_th->wake_time = start + ticks;
-  ASSERT (intr_get_level () == INTR_ON);
+  struct thread *cur = thread_current();
+  cur->wake_time = timer_ticks() + ticks;
 
+  ASSERT (intr_get_level () == INTR_ON);
   enum intr_level old_level = intr_disable();
-  list_insert_ordered(&sleep_list, &cur_th->elem, thread_priority_less, NULL);
+  list_insert_ordered(&sleep_list, &cur->elem, wake_time_less, NULL);
   thread_block();
   intr_set_level(old_level);
 }
@@ -182,26 +185,33 @@ timer_print_stats (void)
   printf ("Timer: %"PRId64" ticks\n", timer_ticks ());
 }
 
+static void 
+timer_check_wakeup(void) {
+  while (!list_empty(&sleep_list)) {
+    struct thread *t = list_entry(list_front(&sleep_list), struct thread, elem);
+    if (t->wake_time > timer_ticks()) break;
+    list_pop_front(&sleep_list);
+    thread_unblock(t);
+  }
+}
 /** Timer interrupt handler. */
 static void
 timer_interrupt (struct intr_frame *args UNUSED)
 {
   ticks++;
-  if(ticks % TIMER_FREQ == 0){
-    recent_cpu_update();
-  }
   thread_tick ();
-  // O(n)
-  if(!list_empty(&sleep_list)){
-    struct list_elem *node = list_front(&sleep_list);
-    while(node != list_end(&sleep_list)){
-      struct list_elem *sleep_elem = node;
-      node = node->next;
-      struct thread *t = list_entry(sleep_elem, struct thread, elem);
-      if(t->wake_time <= ticks){
-        list_remove(sleep_elem);
-        thread_unblock(t);
-      }
+
+  timer_check_wakeup();
+
+  if(thread_mlfqs){
+    recent_cpu_increment();
+    if(ticks % TIMER_FREQ == 0){
+      load_avg_update();
+      thread_foreach(recent_cpu_update, NULL);
+    }
+    if(ticks % 4 == 0){
+      thread_foreach(priority_recalculate, NULL);
+      ready_list_rearrangement();
     }
   }
   

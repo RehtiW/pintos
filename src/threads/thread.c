@@ -4,6 +4,7 @@
 #include <random.h>
 #include <stdio.h>
 #include <string.h>
+#include "threads/FIXED_POINT_17_14.h"
 #include "threads/flags.h"
 #include "threads/interrupt.h"
 #include "threads/intr-stubs.h"
@@ -19,17 +20,14 @@
    Used to detect stack overflow.  See the big comment at the top
    of thread.h for details. */
 #define THREAD_MAGIC 0xcd6abf4b
-/* 17.14 format, f*/
-static int f = 1 << 14;
+
 /** List of processes in THREAD_READY state, that is, processes
    that are ready to run but not actually running. */
 static struct list ready_list;
-static struct list mlfqs[64];
 /** List of all processes.  Processes are added to this list
    when they are first scheduled and removed when they exit. */
 static struct list all_list;
 
-/*  List of sleeping processed */
 struct list sleep_list;
 
 /** Idle thread. */
@@ -41,6 +39,8 @@ static struct thread *initial_thread;
 /** Lock used by allocate_tid(). */
 static struct lock tid_lock;
 
+/* load average */
+int load_avg;
 /** Stack frame for kernel_thread(). */
 struct kernel_thread_frame 
   {
@@ -74,17 +74,7 @@ static void *alloc_frame (struct thread *, size_t size);
 static void schedule (void);
 void thread_schedule_tail (struct thread *prev);
 static tid_t allocate_tid (void);
-static int integer_to_fixed(int n);
-static int fixed_to_integer_zero(int x);
-static int fixed_to_integer_nerest(int x);
-static int fixed_point_add(int x, int y);
-static int fixed_point_sub(int x, int y);
-static int fixed_point_add_integer(int x, int n);
-static int sub_integer_from_fixed_point(int x, int n);
-static int mul_fixed(int x, int y);
-static int mul_by_integer(int x,int n);
-static int divide_by_fixed(int x, int y);
-static int divide_by_integer(int x, int n);
+void ready_list_rearrangement(void);
 
 bool thread_priority_less(const struct list_elem *a, const struct list_elem *b, void *aux UNUSED) {
   struct thread *ta = list_entry(a, struct thread, elem);
@@ -159,12 +149,8 @@ thread_tick (void)
   else
     kernel_ticks++;
 
-  if(t != idle_thread){
-    t->recent_cpu++;
-  }
   /* Enforce preemption. */
   if (++thread_ticks >= TIME_SLICE){
-    t->priority = priority_recalculate();
     intr_yield_on_return ();
   }
 }
@@ -341,8 +327,10 @@ thread_yield (void)
   ASSERT (!intr_context ());
 
   old_level = intr_disable ();
-  if (cur != idle_thread) 
+  if (cur != idle_thread){
     list_insert_ordered(&ready_list, &cur->elem, thread_priority_less, NULL);
+  }
+    
   cur->status = THREAD_READY;
   schedule ();
   intr_set_level (old_level);
@@ -371,6 +359,9 @@ thread_foreach (thread_action_func *func, void *aux)
 void
 thread_set_priority (int new_priority) 
 {
+  if(thread_mlfqs){
+    return;
+  }
   struct thread *cur = thread_current();
   if(cur->base_priority != cur->priority && new_priority <= cur->priority){
     cur->base_priority = new_priority;
@@ -393,37 +384,59 @@ thread_get_priority (void)
   return thread_current ()->priority;
 }
 
-int 
-priority_recalculate(){
-  struct thread * t = thread_current();
-  int nice = t->nice;
-  int recent_cpu = t->recent_cpu;
-  int PRI_MAX_fixed = PRI_MAX * f;
-  int _1_4_recent_cpu_fixed = (recent_cpu * f) / 4;
-  int _2_nice_fixed = (nice * f) * 2;
-  int new_priority = fixed_to_integer_nerest(PRI_MAX_fixed - _1_4_recent_cpu_fixed - _2_nice_fixed);
-  if(new_priority < 0){
-    return 0;
-  }else if(new_priority > 63){
-    return 63;
+/* set priority to the new priority recalculated by the formula*/
+void
+priority_recalculate(struct thread *t, void *aux UNUSED){
+  if(t == idle_thread) 
+    return;
+  int new_priority = FIXED_TO_INT_ROUND(
+    INT_TO_FIXED(PRI_MAX)
+    - FIXED_DIV_INT(t->recent_cpu, 4)
+    - INT_TO_FIXED(t->nice * 2)
+  );
+  if(new_priority < PRI_MIN){
+    t->priority = PRI_MIN;
+  }else if(new_priority > PRI_MAX){
+    t->priority = PRI_MAX;
   }else{
-    return new_priority;
+    t->priority = new_priority;
   }
 }
-
+void
+recent_cpu_update(struct thread *t, void *aux UNUSED){ 
+  if(t == idle_thread) return;
+  t->recent_cpu = FIXED_MUL(
+      FIXED_DIV(
+          FIXED_MUL_INT(load_avg, 2),
+          FIXED_ADD_INT(FIXED_MUL_INT(load_avg, 2), 1)
+      ),
+      t->recent_cpu
+  ) + INT_TO_FIXED(t->nice);
+}
+void
+recent_cpu_increment(){
+  struct thread *t = thread_current();
+  if(t != idle_thread){
+    t->recent_cpu = FIXED_ADD_INT(t->recent_cpu, 1);
+  }
+}
+void
+load_avg_update(){
+  int ready_threads = 0;
+  ready_threads = list_size(&ready_list);
+  if(thread_current() != idle_thread) ready_threads++;
+  int64_t temp = FIXED_MUL(FIXED_DIV(INT_TO_FIXED(59), INT_TO_FIXED(60)), load_avg);
+  load_avg = temp + FIXED_DIV(INT_TO_FIXED(ready_threads), INT_TO_FIXED(60));
+}
 /** Sets the current thread's nice value to NICE. */
 void
 thread_set_nice (int nice UNUSED) 
 {
   struct thread *cur = thread_current();
   cur->nice = nice;
-  cur->priority = priority_recalculate(nice, cur->recent_cpu);
+  priority_recalculate(cur, NULL);
   /* If the running thread no longer has the highest priority, yields.*/
-  struct list_elem *top_elem = list_front(&mlfqs[63]);
-  struct thread *th = list_entry(top_elem, struct thread, elem);
-  if(cur->priority < th->priority){
-    thread_yield();
-  }
+  thread_yield();
 }
 
 /** Returns the current thread's nice value. */
@@ -437,16 +450,14 @@ thread_get_nice (void)
 int
 thread_get_load_avg (void) 
 {
-  /* Not yet implemented. */
-  return 0;
+  return FIXED_TO_INT_ROUND(FIXED_MUL_INT(load_avg, 100));
 }
 
 /** Returns 100 times the current thread's recent_cpu value. */
 int
 thread_get_recent_cpu (void) 
 {
-  /* Not yet implemented. */
-  return 0;
+  return FIXED_TO_INT_ROUND(FIXED_MUL_INT(thread_current()->recent_cpu, 100));
 }
 
 /** Idle thread.  Executes when no other thread is ready to run.
@@ -531,24 +542,27 @@ init_thread (struct thread *t, const char *name, int priority)
   ASSERT (name != NULL);
 
   memset (t, 0, sizeof *t);
-  t->status = THREAD_BLOCKED;
-  strlcpy (t->name, name, sizeof t->name);
-  t->stack = (uint8_t *) t + PGSIZE;
-  t->priority = priority;
-  t->magic = THREAD_MAGIC;
-  /* thread priority */
-  t->base_priority = priority;
-  list_init(&t->locks_held);
-  t->blocked_lock = NULL;
-  t->blocked_sema = NULL;
   /* 4.4BSD */
   if(t == initial_thread){
     t->nice = 0;
     t->recent_cpu = 0;
   }else{
     t->nice = thread_current()->nice;
-    t->recent_cpu = thread_current()->nice;
+    t->recent_cpu = thread_current()->recent_cpu;
   }
+  t->status = THREAD_BLOCKED;
+  strlcpy (t->name, name, sizeof t->name);
+  t->stack = (uint8_t *) t + PGSIZE;
+
+  t->priority = priority;
+
+  t->magic = THREAD_MAGIC;
+  /* thread priority donation*/
+  t->base_priority = priority;
+  list_init(&t->locks_held);
+  t->blocked_lock = NULL;
+  t->blocked_sema = NULL;
+  
   old_level = intr_disable ();
   list_push_back (&all_list, &t->allelem);
   intr_set_level (old_level);
@@ -577,8 +591,10 @@ next_thread_to_run (void)
 {
   if (list_empty (&ready_list))
     return idle_thread;
-  else
+  else{
     return list_entry (list_pop_front (&ready_list), struct thread, elem);
+  }
+    
 }
 
 /** Completes a thread switch by activating the new thread's page
@@ -730,54 +746,6 @@ void thread_priority_reversion(){
     }
   }
 }
-
-/* 4.4BSD Fixed-Point Arithmetic
-   17.14 format */
-
-
-static int integer_to_fixed(int n){
-  return n * f;
-}
-
-static int fixed_to_integer_zero(int x){
-  return x / f;
-}
-
-static int fixed_to_integer_nerest(int x){
-  if(x >= 0)
-    return (x + f/2) / f;
-  else
-    return (x - f/2) / f;
-}
-
-static int fixed_point_add(int x, int y){
-  return x + y;
-}
-
-static int fixed_point_sub(int x, int y){
-  return x - y;
-}
-
-static int fixed_point_add_integer(int x, int n){
-  return x + n * f;
-}
-
-static int sub_integer_from_fixed_point(int x, int n){
-  return x - n * f;
-}
-
-static int mul_fixed(int x, int y){
-  return ((int64_t) x) * y / f;
-}
-
-static int mul_by_integer(int x,int n){
-  return x * n;
-}
-
-static int divide_by_fixed(int x, int y){
-  return ((int64_t) x) * f / y;
-}
-
-static int divide_by_integer(int x, int n){
-  return x / n;
+void ready_list_rearrangement(void){
+  list_sort(&ready_list, thread_priority_less, NULL);
 }

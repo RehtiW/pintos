@@ -90,7 +90,7 @@ struct thread
     int priority;                       /**< Priority. */
     struct list_elem allelem;           /**< List element for all threads list. */
    /* timer_sleep */
-   int64_t wake_time;
+    int wake_time;
    /* priority_donation */
    struct lock *blocked_lock;
    struct semaphore *blocked_sema;
@@ -101,6 +101,7 @@ struct thread
 
     /* 4.4BSD */
    int nice;
+   /* fixed number*/
    int recent_cpu;
 #ifdef USERPROG
     /* Owned by userprog/process.c. */
@@ -156,4 +157,12 @@ void thread_priority_donation(struct thread* , struct thread* );
 
 /* priority reversion */
 void thread_priority_reversion(void);
+
+/* 4.4BSD */
+void priority_recalculate(struct thread*, void*);
+void recent_cpu_update(struct thread*, void*);
+void recent_cpu_increment(void);
+void load_avg_update(void);
+
+void ready_list_rearrangement(void);
 #endif /**< threads/thread.h */

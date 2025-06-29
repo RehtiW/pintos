@@ -76,6 +76,7 @@
     "list.h": "c",
     "*.inc": "c",
     "memory": "c",
-    "cmath": "c"
+    "cmath": "c",
+    "stdint.h": "c"
   }
 }

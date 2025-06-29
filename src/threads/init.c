@@ -71,14 +71,13 @@ static void locate_block_device (enum block_type, const char *name);
 #endif
 
 int pintos_init (void) NO_RETURN;
-
 /** Pintos main entry point. */
 int
 pintos_init (void)
 {
   char **argv;
   /* At system boot, load_avg is initialized to 0. */
-  int load_avg = 0;
+
   /* Clear BSS. */  
   bss_init ();
 
